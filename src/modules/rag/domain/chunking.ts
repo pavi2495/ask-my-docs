@@ -4,7 +4,10 @@ import type { Chunk } from './chunk.js';
  * Splits a document into one chunk per paragraph (text separated by a blank line).
  * Whitespace-only paragraphs are dropped. Week 2 replaces this with size-aware chunking.
  */
-export function splitIntoParagraphChunks(documentId: string, text: string): Chunk[] {
+export function splitIntoParagraphChunks(
+  documentId: string,
+  text: string,
+): Chunk[] {
   return text
     .split(/\r?\n\s*\r?\n/)
     .map((paragraph) => paragraph.trim())
