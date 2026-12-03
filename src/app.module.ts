@@ -1,8 +1,6 @@
 import { Module, StandardSchemaValidationPipe } from '@nestjs/common';
 import { APP_PIPE } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
-import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
 import { RagModule } from './modules/rag/rag.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -19,9 +17,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     RagModule,
   ],
-  controllers: [AppController],
   providers: [
-    AppService,
     // Registered here rather than in main.ts so e2e tests get the same validation.
     { provide: APP_PIPE, useClass: StandardSchemaValidationPipe },
   ],
