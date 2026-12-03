@@ -5,9 +5,11 @@ import type { EmbeddingPort } from '../../application/ports/embedding.port.js';
  * (the "hashing trick"), and the bag-of-words vector is normalised to length 1.
  * Texts that share words get similar vectors; synonyms do not. Good enough to test
  * retrieval end to end without a model; Week 2 adds a real embedding adapter.
+ * Unrelated words can still share a bucket (a hash collision), which gives a small
+ * false score; 1024 buckets keep that rare for short texts.
  */
 export class FakeEmbeddingAdapter implements EmbeddingPort {
-  constructor(private readonly dimensions = 256) {}
+  constructor(private readonly dimensions = 1024) {}
 
   async embed(texts: string[]): Promise<number[][]> {
     return texts.map((text) => this.embedOne(text));
