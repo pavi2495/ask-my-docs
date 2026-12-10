@@ -1,126 +1,166 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Ask My Docs
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Ask questions about your own documents and get answers grounded only in them,
+streamed word by word. A retrieval-augmented generation (RAG) app built with
+NestJS and React.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+> **Status: early work in progress.** The full flow works end to end (add a
+> document, ask, get a streamed answer), but retrieval still uses placeholder
+> embeddings and an in-memory store. Real embeddings, Postgres + pgvector,
+> citations and an evaluation suite are next; see the [roadmap](#roadmap).
 
-## Description
+## How it works
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+1. **Ingest:** a document is split into paragraphs, each paragraph is turned
+   into a vector (an *embedding*), and the vectors are stored.
+2. **Retrieve:** a question is embedded the same way, and the 5 most similar
+   paragraphs are found by cosine similarity.
+3. **Generate:** the paragraphs are sent to the LLM with the question and an
+   instruction to answer only from them. The answer streams back to the browser
+   over Server-Sent Events.
 
-## Project setup
+When nothing relevant is found, the app answers *"I don't have enough
+information in the documents to answer that."* without calling the LLM.
 
-```bash
-$ npm install
+## Architecture
+
+The backend follows a **hexagonal (ports and adapters)** design. The core logic
+depends only on interfaces; everything external plugs in behind them.
+
+```mermaid
+flowchart LR
+  UI["React page<br/>(web/)"] -- "POST /chat/ingest<br/>GET /chat/stream (SSE)" --> HTTP["ChatController"]
+  HTTP --> UC["Use cases<br/>IngestDocument · AskQuestion"]
+  UC --> P1(["EmbeddingPort"])
+  UC --> P2(["VectorStorePort"])
+  UC --> P3(["LlmPort"])
+  P1 -.-> A1["Fake embeddings<br/>(Week 2: real model)"]
+  P2 -.-> A2["In-memory store<br/>(Week 2: pgvector)"]
+  P3 -.-> A3["Mock LLM / Claude"]
 ```
 
-## Compile and run the project
-
-```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+```
+src/modules/rag/
+├── domain/           # Chunk types, paragraph chunking (pure functions)
+├── application/
+│   ├── ports/        # LlmPort, EmbeddingPort, VectorStorePort + injection tokens
+│   └── use-cases/    # IngestDocumentUseCase, AskQuestionUseCase
+├── infrastructure/
+│   ├── adapters/     # Claude, mock LLM, fake embeddings, in-memory vector store
+│   └── http/         # ChatController (REST + SSE), request validation
+└── rag.module.ts     # Composition root: binds each port to an adapter
 ```
 
-## Run tests
+Rules the code keeps:
+
+- `domain/` and `application/` never import from `infrastructure/`, a vendor
+  SDK, or NestJS. The use cases are plain TypeScript classes.
+- Every port has a test-friendly adapter, so tests run with no network and no
+  API key.
+- `rag.module.ts` is the only place that decides which adapter backs each port.
+
+## Key decisions
+
+- **Ports and adapters.** Swapping the in-memory store for pgvector, or the
+  mock LLM for Claude, touches one adapter and one line of wiring. The core
+  logic and its tests stay unchanged.
+- **Server-Sent Events for streaming.** Answers flow one way, server to
+  browser, so SSE fits better than WebSockets: it is plain HTTP and the browser
+  has a built-in client (`EventSource`). The stream sends `token` events, then
+  `done`, or `failed` if answering breaks partway.
+- **No LLM call when retrieval finds nothing.** The fallback answer comes from
+  the code, not the model, so it is cheaper and cannot be made up.
+- **Mock LLM by default.** The app runs out of the box with no API key; set
+  `LLM_PROVIDER=claude` to use a real model.
+
+## Getting started
+
+Requires **Node.js 22.12+** (or 20.19+).
 
 ```bash
-# unit tests
-$ npm run test
+git clone https://github.com/pavi2495/ask-my-docs.git
+cd ask-my-docs
 
-# e2e tests
-$ npm run test:e2e
+# Backend: API on http://localhost:3000, with the mock LLM
+npm install
+cp .env.example .env
+npm run start:dev
 
-# test coverage
-$ npm run test:cov
+# Frontend, in a second terminal: http://localhost:5173
+cd web
+npm install
+npm run dev
 ```
 
-## Deployment
+Open http://localhost:5173, paste some text into **Add a document**, then ask
+a question about it.
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+### Using Claude
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Set these in `.env` (never commit that file) and restart the API:
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+LLM_PROVIDER=claude
+ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+### Configuration
 
-## Observability
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_PROVIDER` | `mock` | `mock` or `claude`. Any other value stops the app at startup. |
+| `ANTHROPIC_API_KEY` | none | Needed only with `LLM_PROVIDER=claude`. |
+| `PORT` | `3000` | API port. |
+| `API_URL` | `http://localhost:3000` | Frontend dev server only: where it forwards `/chat` requests. |
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
+Variables set in your shell override `.env`.
 
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
+## API
 
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
+| Method | Path | Body / query | Response |
+|---|---|---|---|
+| `POST` | `/chat/ingest` | `{ "text": "...", "documentId": "optional" }` | `201 { "documentId", "chunkCount" }` |
+| `GET` | `/chat/stream` | `?q=your question` | SSE: `token` `{ "text" }` events, then `done` (or `failed` `{ "message" }`) |
 
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+Invalid input (an empty question or empty text) gets a `400`.
 
 ```bash
-$ npx @nestjs/observe link
+curl -X POST localhost:3000/chat/ingest -H 'content-type: application/json' \
+  -d '{"documentId":"handbook","text":"Refunds take 30 days.\n\nShipping takes a week."}'
+curl -N 'localhost:3000/chat/stream?q=How%20long%20do%20refunds%20take%3F'
 ```
 
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+## Testing
 
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
+```bash
+npm test             # backend unit tests
+npm run test:e2e     # backend end-to-end tests (real HTTP, mock LLM)
+cd web && npm test   # frontend component tests
+```
 
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
+Tests use the mock and in-memory adapters and never call a real model.
 
-## Resources
+## Tech stack
 
-Check out a few resources that may come in handy when working with NestJS:
+- **Backend:** NestJS 12, TypeScript, Zod validation, Anthropic SDK
+- **Frontend:** React 19, TypeScript, Vite
+- **Tests:** Vitest, Supertest, Testing Library
+- **Planned:** Postgres + pgvector (Docker), Langfuse tracing
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+## Roadmap
 
-## Support
+- [x] Ports and adapters, ingest and ask use cases, SSE streaming endpoint
+- [x] Mock and Claude LLM adapters
+- [x] React chat page with streamed answers
+- [ ] Real embeddings, Postgres + pgvector, better chunking, PDF upload
+- [ ] Hybrid retrieval (keyword + vector)
+- [ ] Citations in answers and in the UI
+- [ ] Evaluation set and scoring that runs in CI
+- [ ] Tracing, latency and cost per request, live demo
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+## Known limitations
 
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+- The placeholder embeddings match shared words, not meaning, so synonyms
+  aren't found and common words like "the" can make unrelated text match.
+- Documents live in memory and are lost when the API restarts.
+- Documents are limited to about 100 kB of text per request.
